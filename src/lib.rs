@@ -4,3 +4,4 @@ pub mod output;
 pub mod pdf;
 pub mod songs;
 pub mod storage;
+pub mod serve;

@@ -64,12 +64,38 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    use anyhow::{Result, bail};
-    pub fn page_count(_: &str) -> Result<u32> {
-        bail!("PDF support needs Windows")
+    //! macOS and Linux: the pure-Rust `hayro` rasterizer.
+    use anyhow::{Context, Result, anyhow};
+    use hayro::hayro_interpret::InterpreterSettings;
+    use hayro::hayro_syntax::Pdf;
+    use hayro::vello_cpu::color::palette::css::WHITE;
+    use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
+
+    fn load(path: &str) -> Result<Pdf> {
+        let data = std::fs::read(path).with_context(|| format!("cannot open {path}"))?;
+        Pdf::new(data).map_err(|e| anyhow!("{path} is not a readable PDF ({e:?})"))
     }
-    pub fn render_png(_: &str, _: u32, _: u32) -> Result<Vec<u8>> {
-        bail!("PDF support needs Windows")
+
+    pub fn page_count(path: &str) -> Result<u32> {
+        Ok(load(path)?.pages().len() as u32)
+    }
+
+    /// Render one page (1-based) to PNG bytes `width` pixels wide.
+    pub fn render_png(path: &str, page: u32, width: u32) -> Result<Vec<u8>> {
+        let pdf = load(path)?;
+        let pages = pdf.pages();
+        let p = pages.get(page.saturating_sub(1) as usize).context("no such page")?;
+        let (w, _) = p.render_dimensions();
+        let scale = (width as f32 / w.max(1.0)).clamp(0.1, 8.0);
+        let cache = RenderCache::new();
+        let px = render(
+            p,
+            &cache,
+            &InterpreterSettings::default(),
+            &RenderSettings::default(),
+            &PixmapSettings { x_scale: scale, y_scale: scale, bg_color: WHITE },
+        );
+        px.into_png().map_err(|e| anyhow!("PNG encode failed: {e:?}"))
     }
 }
 
@@ -99,7 +125,7 @@ pub fn render_page(path: &str, page: u32, width: u32, cache_dir: &Path) -> Resul
     Ok(out)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

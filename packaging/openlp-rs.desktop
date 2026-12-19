@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=OpenLP-rs
+Comment=Church presentation software
+Exec=openlp-rs
+Terminal=false
+Categories=Office;Presentation;

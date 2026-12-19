@@ -1,8 +1,8 @@
 //! The projector output window.
 //!
 //! It runs as a separate process (`openlp-rs --output`) so that it can own its own native event
-//! loop. The window hosts a WebView2 page, which gives us video/audio playback, images and PDF
-//! rendering (Edge's built-in viewer) with no extra codecs or libraries.
+//! loop. The window hosts a system web view (WebView2 on Windows, WKWebView on macOS, WebKitGTK on
+//! Linux), which gives us video/audio playback and images with no extra codecs or libraries.
 //!
 //! Protocol (one JSON object per line):
 //! * control -> output on stdin: `{"type":"state",..}`, `{"type":"cmd","cmd":"play","val":0}`,
@@ -123,15 +123,19 @@ window.addEventListener('resize',fit);
 
 </script></body></html>"##;
 
-#[cfg(windows)]
 pub fn run() {
     use std::io::{BufRead, Write};
     use tao::dpi::{LogicalSize, PhysicalPosition};
     use tao::event::{Event, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
     use tao::window::{Fullscreen, WindowBuilder};
-    use wry::{WebViewBuilder, WebViewBuilderExtWindows};
-
+    use wry::WebViewBuilder;
+    #[cfg(windows)]
+    use wry::WebViewBuilderExtWindows;
+    #[cfg(target_os = "linux")]
+    use tao::platform::unix::WindowExtUnix;
+    #[cfg(target_os = "linux")]
+    use wry::WebViewBuilderExtUnix;
 
     #[derive(Debug)]
     enum Msg {
@@ -141,13 +145,27 @@ pub fn run() {
         Exit,
     }
 
-    let dir = std::env::temp_dir().join("openlp-rs");
-    let _ = std::fs::create_dir_all(&dir);
-    let page_path = dir.join("output.html");
-    if let Err(e) = std::fs::write(&page_path, PAGE) {
-        eprintln!("cannot write output page: {e}");
-        return;
-    }
+    // Windows loads the page from disk. macOS and Linux serve it (and local media) over loopback
+    // HTTP, because their web views restrict file:// pages.
+    #[cfg(windows)]
+    let (page_url, media_base): (String, Option<String>) = {
+        let dir = std::env::temp_dir().join("openlp-rs");
+        let _ = std::fs::create_dir_all(&dir);
+        let page_path = dir.join("output.html");
+        if let Err(e) = std::fs::write(&page_path, PAGE) {
+            eprintln!("cannot write output page: {e}");
+            return;
+        }
+        (file_url(&page_path.to_string_lossy()), None)
+    };
+    #[cfg(not(windows))]
+    let (page_url, media_base): (String, Option<String>) = match crate::serve::start(PAGE) {
+        Ok(s) => (format!("{}/page.html", s.base), Some(s.base)),
+        Err(e) => {
+            eprintln!("{e:#}");
+            return;
+        }
+    };
 
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -157,11 +175,18 @@ pub fn run() {
         .build(&event_loop)
         .expect("create output window");
 
-    let webview = WebViewBuilder::new()
-        .with_url(file_url(&page_path.to_string_lossy()))
-        .with_additional_browser_args("--autoplay-policy=no-user-gesture-required --allow-file-access-from-files")
+    let builder = WebViewBuilder::new().with_url(page_url);
+    #[cfg(windows)]
+    let builder = builder
+        .with_additional_browser_args("--autoplay-policy=no-user-gesture-required --allow-file-access-from-files");
+    #[cfg(any(windows, target_os = "macos"))]
+    let webview = builder
         .build(&window)
-        .expect("create webview (is the Microsoft WebView2 runtime installed?)");
+        .expect("create webview (on Windows, is the Microsoft WebView2 runtime installed?)");
+    #[cfg(target_os = "linux")]
+    let webview = builder
+        .build_gtk(window.default_vbox().expect("gtk window"))
+        .expect("create webview (is libwebkit2gtk-4.1 installed?)");
 
     // The page cannot post messages to us (wry's IPC rejects file:// origins), so poll it.
     let poll_proxy = proxy.clone();
@@ -220,7 +245,11 @@ pub fn run() {
                     Some("state") => {
                         let hide = v.get("blank").and_then(|b| b.as_str()) == Some("desktop");
                         window.set_visible(!hide);
-                        let _ = webview.evaluate_script(&format!("setState({line})"));
+                        let mut v = v.clone();
+                        if let Some(base) = &media_base {
+                            crate::serve::rewrite_urls(&mut v, base);
+                        }
+                        let _ = webview.evaluate_script(&format!("setState({v})"));
                     }
                     Some("cmd") => {
                         let c = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("");
@@ -273,11 +302,6 @@ pub fn run() {
             _ => {}
         }
     });
-}
-
-#[cfg(not(windows))]
-pub fn run() {
-    eprintln!("The output window is only implemented for Windows.");
 }
 
 #[cfg(test)]

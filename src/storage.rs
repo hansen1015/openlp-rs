@@ -1,4 +1,4 @@
-//! Saving and loading the library on disk (`%APPDATA%\OpenLP-rs` on Windows).
+//! Saving and loading the library on disk (`%APPDATA%\OpenLP-rs` on Windows, `~/Library/Application Support/OpenLP-rs` on macOS, `~/.local/share/OpenLP-rs` on Linux).
 
 use crate::bibles::Bible;
 use crate::core::{Core, Library};
@@ -6,12 +6,21 @@ use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
 pub fn data_dir() -> PathBuf {
-    let base = std::env::var_os("APPDATA")
-        .or_else(|| std::env::var_os("XDG_DATA_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("OpenLP-rs")
+    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        home().map(|h| h.join("Library").join("Application Support"))
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home().map(|h| h.join(".local").join("share")))
+    };
+    // OPENLP_RS_DATA overrides the location (handy for portable use and testing).
+    if let Some(d) = std::env::var_os("OPENLP_RS_DATA") {
+        return PathBuf::from(d);
+    }
+    base.unwrap_or_else(|| PathBuf::from(".")).join("OpenLP-rs")
 }
 
 fn safe_name(name: &str) -> String {
